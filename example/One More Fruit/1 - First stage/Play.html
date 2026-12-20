@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>One More Fruit</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; overscroll-behavior: none; }
+  body { font-family: "Comic Neue", "Comic Sans MS", "Chalkboard SE", "Marker Felt", casual, cursive; color: #0d0d0d;
+         -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: none; }
+  canvas { position: fixed; inset: 0; display: block; }
+  #paper { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); transition: opacity .4s; pointer-events: none; }
+  .words { position: fixed; left: 0; right: 0; text-align: center; pointer-events: none; transition: opacity .5s; text-shadow: 0 0 6px #fff, 0 0 6px #fff, 0 0 12px #fff; }
+  #hint { bottom: max(14px, env(safe-area-inset-bottom)); font-size: clamp(16px, 2.6vmin, 24px); padding: 0 12px; }
+  #end { top: 5vh; opacity: 0; }
+  #end b { display: block; font-size: clamp(28px, 6.4vmin, 58px); line-height: 1.1; }
+  #end span { font-size: clamp(16px, 2.8vmin, 24px); }
+  #ruler { position: fixed; right: max(14px, env(safe-area-inset-right)); top: 12px; width: clamp(66px, 15vmin, 124px); opacity: 0; transition: opacity .5s; pointer-events: none; background: radial-gradient(#fff 55%, #fff0 72%); }
+  #touch { display: none; position: fixed; left: 0; right: 0; bottom: max(18px, env(safe-area-inset-bottom)); padding: 0 18px; justify-content: space-between; pointer-events: none; }
+  #touch button { pointer-events: auto; width: 76px; height: 76px; border: 5px solid #0d0d0d; border-radius: 46% 54% 52% 48% / 52% 47% 53% 48%; background: #ffffffd9;
+                  font: inherit; font-size: 32px; line-height: 1; color: #0d0d0d; padding: 0; margin-right: 10px; touch-action: none; }
+  #touch > button { margin-right: 0; }
+  #touch button.down { background: #ffe1c4; transform: scale(.94); }
+  #again { display: none; pointer-events: auto; font: inherit; font-size: 20px; border: 4px solid #0d0d0d; border-radius: 18px 22px 17px 23px; background: #fff; color: #0d0d0d; padding: 8px 18px; margin-top: 8px; }
+  body.fingers.playing #touch { display: flex; }
+  body.fingers.finished #touch { display: none; }
+  body.fingers.playing #hint { bottom: 118px; }
+  body.fingers.finished #again { display: inline-block; }
+  body.fingers #end span { display: none; }
+</style>
+</head>
+<body>
+<img id="paper" alt="The drawing: a sleepy capybara with an orange just above its head">
+<svg id="ruler" viewBox="-0.82 -2.74 1.64 2.86" aria-hidden="true"></svg>
+<div id="end" class="words"><b></b><span>R: one more time</span><br><button id="again">one more time</button></div>
+<div id="hint" class="words">one moment</div>
+<div id="touch"><div><button data-key="left" aria-label="walk left">←</button><button data-key="right" aria-label="walk right">→</button></div><button data-key="hop" aria-label="hop">↑</button></div>
+
+<script src="stage.js"></script>
+<script type="importmap">{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+
+const S = globalThis.STAGE, C = S.capybara, PEN = S.paper.pen / S.paper.pxPerMetre;
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v)), mix = (a, b, t) => a + (b - a) * t;
+const ease = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+const spring = t => t <= 0 ? 0 : t >= 1 ? 1 : 1 - Math.exp(-5.5 * t) * Math.cos(9 * t);   // pops up and settles
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+// ================================================================== the pen and the scissors
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#ffffff');
+const camera = new THREE.PerspectiveCamera(30, 1, 0.5, 200);
+
+scene.add(new THREE.AmbientLight('#f1efff', 2.74));
+const sun = new THREE.DirectionalLight('#fffaf0', 2.3);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -6, right: 6, top: 6, bottom: -4, near: 1, far: 24 });
+sun.shadow.radius = 5; sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.02;
+scene.add(sun, sun.target);
+
+// The lines shiver a little, like a drawing that is drawn again and again. Still while it is only a drawing.
+const boil = { value: new THREE.Vector2(0, 0) };
+const inkCache = {}, sideCache = {};
+function inkMaterial(name) {
+  if (inkCache[name]) return inkCache[name];
+  const m = new THREE.MeshBasicMaterial({ color: S.inks[name] || name });
+  m.onBeforeCompile = s => {
+    s.uniforms.boil = boil;
+    s.vertexShader = 'uniform vec2 boil;\n' + s.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      transformed.xy += boil.y * vec2(sin(transformed.y * 23. + boil.x * 2.4), cos(transformed.x * 19. + boil.x * 3.1));`);
+  };
+  return inkCache[name] = m;
+}
+const white = new THREE.MeshLambertMaterial({ color: '#ffffff' });
+function sideMaterial(name) {
+  const c = name === 'ink' ? new THREE.Color('#fbeedd') : new THREE.Color(S.inks[name]).lerp(new THREE.Color('#ffffff'), 0.38);
+  return sideCache[name] ||= new THREE.MeshLambertMaterial({ color: c });
+}
+
+// A pen line: a soft tube through the points. lines = [{ p, z, r, closed }]
+function penGeometry(lines) {
+  const pos = [], idx = [], N = 8;
+  for (const { p, z = 0, r = PEN, closed } of lines) {
+    const rings = [], n = p.length;
+    const dir = (a, b) => { const x = b[0] - a[0], y = b[1] - a[1], l = Math.hypot(x, y) || 1; return [x / l, y / l]; };
+    const ring = (q, t, rr) => {
+      rings.push(pos.length / 3);
+      for (let k = 0; k < N; k++) { const a = k / N * Math.PI * 2; pos.push(q[0] - t[1] * Math.cos(a) * rr, q[1] + t[0] * Math.cos(a) * rr, z + Math.sin(a) * rr * 0.75); }
+    };
+    const cap = (q, t, sign) => { for (const f of sign < 0 ? [0.995, 0.8, 0.42] : [0.42, 0.8, 0.995]) ring([q[0] + t[0] * r * f * sign, q[1] + t[1] * r * f * sign], t, r * Math.sqrt(1 - f * f)); };
+    for (let i = 0; i < n; i++) {
+      const t = dir(p[closed ? (i - 1 + n) % n : Math.max(0, i - 1)], p[closed ? (i + 1) % n : Math.min(n - 1, i + 1)]);
+      if (!closed && i === 0) cap(p[0], t, -1);
+      ring(p[i], t, r * (1 + 0.05 * Math.sin(i * 1.9 + n)));
+      if (!closed && i === n - 1) cap(p[i], t, 1);
+    }
+    const m = rings.length;
+    for (let i = 0; i < (closed ? m : m - 1); i++) for (let k = 0; k < N; k++) {
+      const a = rings[i] + k, b = rings[i] + (k + 1) % N, c = rings[(i + 1) % m] + k, d = rings[(i + 1) % m] + (k + 1) % N;
+      idx.push(a, b, c, b, d, c);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeBoundingSphere();
+  return g;
+}
+const pen = (name, lines) => new THREE.Mesh(penGeometry(lines), inkMaterial(name));
+const flat = (p, material) => new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape(p.map(q => new THREE.Vector2(q[0], q[1])))), material);
+
+// A cut-out: white paper in front, coloured sides. The front is at z, the thickness goes backwards.
+function cut(name, p, depth, z = -0.002) {
+  const g = new THREE.ExtrudeGeometry(new THREE.Shape(p.map(q => new THREE.Vector2(q[0], q[1]))), { depth, bevelEnabled: false, curveSegments: 1 });
+  g.translate(0, 0, z - depth);
+  const m = new THREE.Mesh(g, [white, sideMaterial(name)]);
+  m.castShadow = true;
+  return m;
+}
+
+const shady = m => { m.receiveShadow = true; return m; };   // only the ground, the boat and the capybara catch shadows
+
+// Build a thing from the lines in stage.js.
+function build(lines, { toMetres = q => q, depth = 0.2 } = {}) {
+  const g = new THREE.Group(), byInk = {};
+  for (const [name, how, pts, thick = depth] of lines) {
+    const closed = how !== 'open', p = S.curve(pts.map(toMetres), closed);
+    if (how === 'cut' || how === 'hidden') g.add(cut(name, p, thick));
+    if (how !== 'hidden') (byInk[name] ||= []).push({ p, closed });
+    if (how === 'cut') byInk[name].push({ p, closed, z: -thick });
+  }
+  for (const name in byInk) g.add(pen(name, byInk[name]));
+  return g;
+}
+
+// ================================================================== the capybara, from their lines
+
+const D = Object.fromEntries(Object.entries(S.drawing).map(([k, v]) => [k, v.map(S.metres)]));
+const line = (k, n = 3) => S.curve(D[k], k === 'nose', n);
+
+function makeCapybara() {
+  const root = new THREE.Group(), body = new THREE.Group(), head = new THREE.Group(), pivot = [-0.2, 0.1], d = C.depth;
+  head.position.set(...pivot, 0);
+  const onHead = (...m) => { for (const x of m) { x.position.set(-pivot[0], -pivot[1], 0); head.add(x); } };
+  const headLine = line('head'), backLine = line('back');
+  body.add(shady(cut('ink', [...backLine, [0.02, 0], [0.02, 0.4]], d, -0.005)), pen('ink', [{ p: backLine }, { p: backLine, z: -d }]));
+  onHead(shady(cut('ink', [...headLine, [0.2, 0]], d)), pen('ink', [{ p: headLine }, { p: headLine, z: -d }]));
+  const belly = pen('ink', [{ p: S.curve([[-0.61, 0.002], [-0.3, -0.004], [0, 0.004], [0.3, -0.002], [0.64, 0.004]]) }]);
+  body.add(belly);
+  const ears = ['earL', 'earR'].map(k => {                       // ears turn around their roots
+    const p = line(k), e = p.at(-1), r = [(p[0][0] + e[0]) / 2, (p[0][1] + e[1]) / 2], q = p.map(v => [v[0] - r[0], v[1] - r[1]]), g = new THREE.Group();
+    g.add(cut('ink', q, 0.1), pen('ink', [{ p: q }, { p: q, z: -0.1 }]));
+    g.position.set(r[0] - pivot[0], r[1] - pivot[1], 0);
+    head.add(g); return g;
+  });
+  const round = (x, y, rx, ry) => Array.from({ length: 16 }, (_, i) => [x + rx * Math.cos(i / 8 * Math.PI), y + ry * Math.sin(i / 8 * Math.PI)]);
+  const shut = pen('ink', [{ p: line('eyeL') }, { p: line('eyeR') }]);
+  const open = new THREE.Group();
+  for (const px of [[270, 383], [424, 378]]) {
+    const dot = flat(round(0, 0, 0.034, 0.043), inkMaterial('ink')), shine = flat(round(0.009, 0.016, 0.011, 0.013), new THREE.MeshBasicMaterial({ color: '#fff' }));
+    dot.position.set(...S.metres(px), 0.006); shine.position.z = 0.003; dot.add(shine); open.add(dot);
+  }
+  const nose = pen('ink', [{ p: line('nose'), closed: true }, { p: line('nostrilL') }, { p: line('nostrilR') }, { p: line('mouth') }]);
+  const smile = pen('ink', [{ p: line('smileL') }, { p: line('smileR') }]);
+  const gasp = pen('ink', [{ p: round(...S.metres([352, 540]), 0.03, 0.036), closed: true }]);
+  onHead(shut, open, nose, smile, gasp);
+  const paws = [];
+  for (const back of [0, 1]) for (const k of ['pawL', 'pawR']) {
+    const p = line(k), g = new THREE.Group();
+    g.add(cut('ink', p, 0.16, 0.002), pen('ink', [{ p, z: 0.003 }, { p, z: -0.158 }]));
+    g.position.z = back ? -d + 0.13 : 0; g.userData.phase = (k === 'pawL') === !!back ? 0 : Math.PI;
+    paws.push(g); root.add(g);
+  }
+  body.add(head); root.add(body);
+  return { root, body, head, ears, shut, open, smile, gasp, belly, paws };
+}
+
+// ================================================================== the world
+
+const waterAt = x => x < S.river.from && x > S.river.to ? S.river : x < S.bath.from && x > S.bath.to ? S.bath : null;
+const pops = [];   // things that stand up like a pop-up book after the opening
+function stand(g, x, z, delay = 0.35 + Math.abs(x) * 0.09) {
+  g.position.x = x; g.position.z = z; scene.add(g);
+  pops.push({ g, delay: Math.min(delay, 1.5), s: g.userData.size || 1 });
+  return g;
+}
+
+{ // the ground: white paper, cut along their line
+  const xs = []; for (let x = S.ground[0][0]; x >= S.ground.at(-1)[0] - 4; x -= 0.1) xs.push(x);
+  const g = new THREE.BufferGeometry(), v = [], ix = [];
+  const top = x => Math.max(S.height(x), waterAt(x) ? waterAt(x).y - 0.04 : -9);   // under the water it stays flat, so no shadows play there
+  xs.forEach((x, i) => { v.push(x, top(x), 0, x, top(x), -11); if (i) { const a = i * 2; ix.push(a - 2, a - 1, a, a, a - 1, a + 1); } });
+  g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3)); g.setIndex(ix); g.computeVertexNormals();
+  if (g.attributes.normal.getY(0) < 0) { g.setIndex(ix.reverse()); g.computeVertexNormals(); }
+  const floor = new THREE.Mesh(g, white); floor.receiveShadow = true;
+  const front = flat([...xs.map(x => [x, S.height(x)]), [xs.at(-1), -9], [xs[0], -9]], new THREE.MeshBasicMaterial({ color: '#fff' }));
+  front.position.z = -0.001;
+  scene.add(floor, front);
+}
+const theirGround = line('ground'), paperLeft = theirGround[0], paperRight = theirGround.at(-1);
+scene.add(pen('ink', [{ p: theirGround }]));
+const onward = [   // the same line, going on past the edge of the paper
+  pen('ink', [{ p: [paperLeft, ...S.groundLine(paperLeft[0], S.ground.at(-1)[0]).filter(q => q[0] < paperLeft[0] - 0.02)] }]),
+  pen('ink', [{ p: [paperRight, ...S.groundLine(S.ground[0][0], paperRight[0]).reverse().filter(q => q[0] > paperRight[0] + 0.02)] }]),
+];
+for (const m of onward) { m.frustumCulled = false; scene.add(m); }
+
+for (const [shape, x, z, size] of S.things) { const g = build(S.shapes[shape]); g.userData.size = size; stand(g, x, z); }
+for (const t of S.trees) {
+  const g = build(S.shapes[t.shape]);
+  t.y = g.position.y = t.x < S.river.from && t.x > S.river.to ? -0.3 : S.height(t.x);
+  stand(g, t.x, t.z);
+}
+for (const [z, p] of S.far.hills) stand(pen('pale', [{ p: S.curve(p, false, 8), r: 0.022 }]), 0, z, 0.5);
+const clouds = S.far.clouds.map(([x, y, s]) => { const g = build(S.shapes.cloud); g.userData.size = s; g.position.y = y; return stand(g, x, -6.5); });
+
+// "you must be this tall"
+function dashes(x, half) {
+  const l = [], tip = (a, b) => l.push({ p: [[a, 0.06], [b, 0], [a, -0.06]], r: 0.011 });
+  for (let a = -half; a < half - 0.03; a += 0.145) l.push({ p: [[a, 0], [a + 0.075, 0.003]], r: 0.011 });
+  tip(-half + 0.06, -half - 0.02); tip(half - 0.06, half + 0.02);
+  const m = pen('red', l); m.position.y = S.tall; return stand(m, x, -0.12);
+}
+function board(x, y, z, words, w, h) {
+  const g = new THREE.Group(), p = S.curve([[-w/2, -h/2], [0, -h/2 - 0.015], [w/2, -h/2 + 0.01], [w/2 + 0.015, 0], [w/2, h/2], [0, h/2 + 0.02], [-w/2, h/2 - 0.01], [-w/2 - 0.01, 0]], true);
+  g.add(cut('ink', p, 0.06), pen('ink', [{ p, closed: true }]));
+  const c = document.createElement('canvas'); c.width = 1024; c.height = Math.round(1024 * h / w); const k = c.getContext('2d');
+  k.fillStyle = S.inks.ink; k.textAlign = 'center'; k.textBaseline = 'middle';
+  words.forEach((s, i) => {
+    const font = n => `bold ${n}px "Comic Neue","Comic Sans MS","Chalkboard SE","Marker Felt",casual,cursive`;
+    let size = c.height / words.length * 0.78; k.font = font(size); size *= Math.min(1, 900 / k.measureText(s).width); k.font = font(size);
+    k.fillText(s, 512, c.height * (i + 0.5) / words.length + size * 0.04);
+  });
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  const face = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: t, transparent: true })); face.position.z = 0.004; g.add(face);
+  g.position.y = y; return stand(g, x, z);
+}
+dashes(S.post, 0.62); dashes(S.gate.x, 0.62);
+for (const [x, y, w, h, z] of S.boards) board(x, y, z, ['BATH RULES', 'you must be this tall'], w, h);
+
+const bell = new THREE.Group(), swing = build(S.shapes.bell);      // swings from the top of its rope
+swing.children.forEach(m => m.position.y = -0.62); bell.add(swing); bell.position.y = S.tall + 0.62; stand(bell, S.gate.bell, -0.02);
+
+const door = new THREE.Group();   // a striped plank across the path
+{
+  const h = S.gate.doorHeight, w = 0.12, deep = 1.5, p = [[-w/2, 0], [-w/2, h], [w/2, h], [w/2, 0]];
+  door.add(cut('ink', p, deep), pen('ink', [{ p: S.curve(p, false, 1) }, { p: S.curve(p, false, 1), z: -deep }]));
+  const c = document.createElement('canvas'); c.width = 256; c.height = 160; const k = c.getContext('2d');
+  k.fillStyle = '#fff'; k.fillRect(0, 0, 256, 160); k.strokeStyle = S.inks.red; k.lineWidth = 22;
+  for (let i = -2; i < 8; i++) { k.beginPath(); k.moveTo(i * 52 - 20, 170); k.lineTo(i * 52 + 80, -10); k.stroke(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  for (const s of [-1, 1]) {
+    const f = new THREE.Mesh(new THREE.PlaneGeometry(deep, h), new THREE.MeshLambertMaterial({ map: t }));
+    f.rotation.y = s * Math.PI / 2; f.position.set(s * (w / 2 + 0.002), h / 2, -deep / 2); f.receiveShadow = true; door.add(f);
+  }
+}
+const doorway = new THREE.Group(); doorway.add(door); stand(doorway, S.gate.door, -0.04);
+
+const waves = [], steam = [];
+function water(w, back) {
+  const g = new THREE.Group(), L = w.from - w.to, mid = (w.from + w.to) / 2, deep = back || 8;
+  const c = document.createElement('canvas'); c.width = 4; c.height = 128; const k = c.getContext('2d'), fade = k.createLinearGradient(0, 0, 0, 128);
+  fade.addColorStop(0, back ? '#cfeafaff' : '#cfeafa00'); fade.addColorStop(0.5, '#cfeafaff'); k.fillStyle = fade; k.fillRect(0, 0, 4, 128);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  const top = new THREE.Mesh(new THREE.PlaneGeometry(L, deep), new THREE.MeshBasicMaterial({ map: t, transparent: true, opacity: 0.88, depthWrite: false }));
+  top.rotation.x = -Math.PI / 2; top.position.set(mid, w.y, -deep / 2); g.add(top);
+  const pts = []; for (let x = w.from; x >= w.to; x -= 0.08) pts.push([x, Math.min(S.height(x), w.y)]);
+  const front = flat([...pts, [w.to, w.y]], new THREE.MeshBasicMaterial({ color: '#bfe3f8', transparent: true, opacity: 0.5, depthWrite: false }));
+  front.position.z = 0.02; front.renderOrder = 3; g.add(front);
+  const surf = []; for (let x = w.from - 0.07; x >= w.to + 0.05; x -= 0.09) surf.push([x, w.y + 0.012 * Math.sin(x * 9)]);
+  const s = pen('blue', [{ p: S.curve(surf, false, 3), z: 0.03 }]); s.renderOrder = 4; g.add(s);
+  for (let i = 0; i < L * 2.2; i++) {
+    const z = -rnd(0.4, back ? back - 0.35 : 4.2), a = rnd(0.1, 0.2), m = pen('blue', [{ p: S.curve([[-a, 0], [-a / 2, 0.025], [0, 0], [a / 2, 0.025], [a, 0]]), r: 0.009 }]);
+    m.position.set(w.from - rnd(0.35, L - 0.35), w.y + 0.012, z); m.userData = { x: m.position.x, p: rnd(0, 6) }; waves.push(m); g.add(m);
+  }
+  const bank = p => g.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(p.map(q => new THREE.Vector3(...q))), 40, PEN * 0.9, 6), inkMaterial('ink')));
+  if (back) bank([[w.from, 0, 0], [w.from + 0.02, 0, -back * 0.5], [w.from - 0.1, 0, -back * 0.88], [w.from - 0.5, 0, -back], [mid, 0, -back - 0.05], [w.to + 0.5, 0, -back], [w.to + 0.1, 0, -back * 0.88], [w.to - 0.02, 0, -back * 0.5], [w.to, 0, 0]]);
+  else for (const x of [w.from, w.to]) bank([[x, 0, 0], [x + 0.06, 0, -1.4], [x - 0.04, 0, -2.8], [x + 0.03, 0, -4.4]]);
+  scene.add(g);
+}
+water(S.river, 0); water(S.bath, S.bath.depth);
+for (let i = 0; i < 9; i++) {
+  const m = new THREE.Mesh(penGeometry([{ p: S.curve([[0, 0], [0.07, 0.13], [-0.05, 0.27], [0.06, 0.42], [0, 0.55]]), r: 0.014 }]), new THREE.MeshBasicMaterial({ color: S.inks.pale, transparent: true }));
+  m.userData = { x: rnd(S.bath.to + 0.3, S.bath.from - 0.3), z: -rnd(0.5, 2.2), p: i / 9, s: rnd(0.8, 1.3) }; steam.push(m); scene.add(m);
+}
+const boatMesh = build(S.shapes.boat); boatMesh.children.forEach(shady); scene.add(boatMesh);
+
+// ================================================================== fruit
+
+const models = {}, pool = {};
+function fruitMesh(kind) {
+  const k = S.paper.pxPerMetre;
+  models[kind] ||= build(S.fruits[kind].lines, { toMetres: ([x, y]) => [x / k, -y / k], depth: 0.17 });
+  return models[kind].clone();
+}
+function newFruit(kind, mode, x, y) {
+  const mesh = pool[kind]?.pop() || fruitMesh(kind), { up, down, w } = S.fruits[kind];
+  scene.add(mesh);
+  const f = { kind, mode, x, y, z: 0, vx: 0, vy: 0, rot: 0, age: 0, size: 1, over: 0, up, down, w, mesh };
+  G.fruits.push(f); return f;
+}
+function forget(f) { scene.remove(f.mesh); (pool[f.kind] ||= []).push(f.mesh); G.fruits.splice(G.fruits.indexOf(f), 1); }
+
+const friends = S.friends.map(d => {
+  const rig = makeCapybara(), g = new THREE.Group(), hat = fruitMesh(d.fruit);
+  hat.position.set(C.headTop[0], C.headTop[1] + S.fruits[d.fruit].down, 0); rig.root.add(hat);
+  g.add(rig.root); g.scale.setScalar(d.size); g.position.set(d.x, 0, d.z); scene.add(g);
+  rig.gasp.visible = rig.open.visible = false;
+  return { ...d, g, rig };
+});
+
+// little marks: plops, splashes, party paper
+const bits = [];
+function bit(mesh, o) { scene.add(mesh); bits.push({ mesh, age: 0, life: 0.5, vx: 0, vy: 0, g: 0, ...o }); }
+const plopGeo = penGeometry([0, 1, 2, 3, 4].map(i => { const a = Math.PI * (0.1 + i * 0.2); return { p: [[Math.cos(a) * 0.17, Math.sin(a) * 0.17], [Math.cos(a) * 0.25, Math.sin(a) * 0.25]], r: 0.009 }; }));
+const plop = (x, y, name) => { const m = new THREE.Mesh(plopGeo, inkMaterial(name)); m.position.set(x, y, 0.03); bit(m, { grow: 1 }); };
+const dropGeo = penGeometry([{ p: [[0, 0], [0.004, 0.03]], r: 0.016 }]);
+function splash(x, y, z = 0, n = 7) { for (let i = 0; i < n; i++) { const m = new THREE.Mesh(dropGeo, inkMaterial('blue')); m.position.set(x + rnd(-0.15, 0.15), y, z); bit(m, { vx: rnd(-1, 1), vy: rnd(1.2, 2.6), g: 8, life: 0.6 }); } }
+const scrapGeo = new THREE.PlaneGeometry(0.06, 0.09), scraps = ['orange', 'green', 'red', 'yellow', 'pink', 'purple', 'blue'].map(n => new THREE.MeshBasicMaterial({ color: S.inks[n], side: THREE.DoubleSide }));
+function party(n) { for (let i = 0; i < n; i++) { const m = new THREE.Mesh(scrapGeo, scraps[i % 7]); m.position.set(S.bath.sit + rnd(-3.2, 2), rnd(3.2, 5.4), rnd(-2, 0.4)); bit(m, { vx: rnd(-0.2, 0.2), vy: -rnd(0.5, 0.95), life: 9, spin: rnd(2, 6) }); } }
+
+// ================================================================== sounds, made here
+
+let audio, manual = false;
+const wake = () => { try { audio ||= new AudioContext(); if (audio.state === 'suspended') audio.resume(); } catch { /* no sound, no problem */ } };
+function tone(f0, f1, len, { type = 'sine', vol = 0.16, at = 0 } = {}) {
+  if (!audio || audio.state !== 'running' || manual) return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + at;
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + len);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+  o.connect(g).connect(audio.destination); o.start(t); o.stop(t + len + 0.02);
+}
+const note = n => 261.6 * 2 ** ((12 * Math.floor(n / 5) + [0, 2, 4, 7, 9][n % 5]) / 12);
+const sound = {
+  catch: n => { tone(note(n), note(n), 0.35, { type: 'triangle', vol: 0.2 }); tone(190, 80, 0.1, { vol: 0.15 }); },
+  boink: () => tone(rnd(250, 330), 130, 0.16, { vol: 0.1 }),
+  uhoh: () => { tone(520, 300, 0.16, { type: 'triangle', vol: 0.13 }); tone(390, 180, 0.28, { type: 'triangle', vol: 0.13, at: 0.13 }); },
+  hop: () => tone(180, 380, 0.16, { vol: 0.12 }),
+  land: () => tone(150, 70, 0.1, { vol: 0.15 }),
+  step: () => tone(rnd(105, 125), 70, 0.05, { vol: 0.045 }),
+  toss: () => tone(300, 640, 0.18, { vol: 0.08 }),
+  splash: () => { for (let i = 0; i < 4; i++) tone(rnd(400, 900), rnd(180, 300), 0.12, { vol: 0.05, at: i * 0.04 }); },
+  bell: () => { for (const [i, f] of [[0, 1046], [0.28, 784], [0.56, 1046]]) { tone(f, f, 1.1, { vol: 0.15, at: i }); tone(f * 2.4, f * 2.4, 0.5, { vol: 0.04, at: i }); } },
+  party: () => [0, 2, 4, 5, 7, 9, 10].forEach((n, i) => tone(note(n + 2), note(n + 2), 0.5, { type: 'triangle', vol: 0.13, at: i * 0.11 })),
+};
+
+// ================================================================== the game
+
+const G = { phase: 'drawing', time: 0, fruits: [], tower: [] };   // everything that changes
+const rig = makeCapybara(); scene.add(rig.root);
+const keys = { left: false, right: false, hop: false };
+const orangeHome = S.metres(S.fruits.orange.middle);
+
+function reset(phase) {
+  while (G.fruits.length) forget(G.fruits[0]);
+  for (const b of bits) scene.remove(b.mesh);
+  bits.length = 0;
+  Object.assign(G, {
+    phase, t: 0, look: 0, tower: [], danger: 0, shock: 0, peek: 3, joy: 0, nod: 0, most: 1, lost: 0, hopWish: 0, grounded: 0, tossWait: 0, dive: 0.3, endT: 0, score: 0, played: 0, moved: 0,
+    x: 0, y: 0, vx: 0, vy: 0, tilt: 0, lift: 0, loaf: 1, still: 9, walk: 0, squash: 0, squashV: 0, wet: false, aboard: false,
+    boat: { x: S.boat.docks[0], v: 0, roll: 0, bob: 0, wait: 0, to: 0, at: 0 }, open: false, openT: 0, ring: 0,
+  });
+  G.first = newFruit('orange', 'frozen', ...orangeHome);
+  if (phase === 'again') G.first.y += 0.5;
+  for (const t of S.trees) { t.wait = 0.4; t.turn = 0; t.grow = []; t.hang = t.spots.map(spot => t.asleep ? null : hang(t, spot)); }
+  G.base = headTop(); document.body.classList.remove('finished'); $('end').style.opacity = 0; showTower();
+}
+function hang(t, [dx, y]) {
+  const f = newFruit(t.fruit[t.turn++ % t.fruit.length], 'hang', t.x + dx, y + Math.max(0, t.y));
+  f.grow = G.phase === 'drawing' ? 1 : 0; f.size = f.grow; return f;
+}
+
+function deckAt(x) { const d = x - G.boat.x; return Math.abs(d) < S.boat.half - 0.06 ? S.boat.deck + Math.sin(G.boat.roll) * d + G.boat.bob : null; }
+function floorAt(x, y) {
+  const h = q => Math.max(S.height(q), waterAt(q)?.floor ?? -9, deckAt(q) ?? -9), w = waterAt(x);
+  const g = Math.max((h(x - 0.35) + 2 * h(x) + h(x + 0.35)) / 4, S.height(x) - 0.02);
+  let r = { y: g, on: 'land', slope: 0.8 * Math.atan((h(x + 0.5) - h(x - 0.5))) };
+  if (w && S.height(x) < w.floor) r = { y: w.floor + 0.012 * Math.sin(G.time * 2.3), on: 'water', slope: 0.025 * Math.sin(G.time * 1.7) };
+  const d = deckAt(x);
+  if (d !== null && y > d - 0.1 && d > r.y - 0.03) r = { y: d, on: 'boat', slope: G.boat.roll };
+  return r;
+}
+function headTop() {
+  const s = Math.sin(G.tilt), c = Math.cos(G.tilt), [x, y] = C.headTop, Y = y * (1 + G.squash) + G.lift;
+  return { x: G.x + x * c - Y * s, y: G.y + x * s + Y * c };
+}
+const topOf = () => { const f = G.tower.at(-1); return f ? { x: f.x, y: f.y + f.up, vx: f.vx } : { ...headTop(), vx: G.vx }; };
+
+// a fruit joins the tower
+function land(f, off = 0) {
+  const t = topOf(), lim = S.tower.tips * Math.min(f.w, G.tower.at(-1)?.w ?? 1);
+  f.mode = 'tower'; f.x = t.x + clamp(off * 0.5, -lim * 0.6, lim * 0.6); f.y = Math.max(f.y, t.y + f.down); f.vx = t.vx; f.vy = -1.1; f.over = 0; f.size = 1;
+  G.tower.push(f); G.most = Math.max(G.most, G.tower.length); G.squashV -= 1.1; G.joy = 0.7;
+  sound.catch(G.tower.length - 1); plop(f.x, f.y + 0.02, S.fruits[f.kind].lines[0][0]); showTower();
+}
+// this one and everything above it slides off
+function tumble(i) {
+  const gone = G.tower.splice(i), side = Math.sign(gone[0].x - (G.tower.at(-1)?.x ?? G.x)) || 1;
+  gone.forEach((f, j) => { f.mode = 'loose'; f.age = 0; f.vx = f.vx * 0.6 + side * (0.5 + j * 0.16) + rnd(-0.15, 0.15); f.vy = 0.7 + rnd(0, 0.6); });
+  G.shock = 1.3; G.lost += gone.length; sound.uhoh(); showTower();
+}
+
+// Every fruit is tied to the one below with a soft spring, so the top swings the most.
+function towerStep(dt) {
+  const b = headTop(), T = S.tower, damp = mix(T.damping, T.loafDamping, G.open ? 1 : G.loaf);   // after the bell the tower behaves
+  const bvx = (b.x - G.base.x) / dt, bvy = clamp((b.y - G.base.y) / dt, -3, C.hop);
+  let px = b.x, py = b.y, pup = 0, pw = 0.5, danger = 0, fall = 0;
+  G.base = b;
+  G.tower.forEach((f, i) => {
+    const h = pup + f.down, rest = py + h, air = f.y > rest + 0.012, lim = T.tips * Math.min(f.w, pw) * Math.max(0.55, 1.1 - i * T.higher);
+    const want = -Math.sin(G.tilt) * T.lean * h + (i ? 0.0035 * Math.sin(G.time * 2.2 - i * 0.5) * (1 - G.loaf * 0.6) : 0);
+    const hold = air ? 0.4 : 1;
+    f.vx -= hold * (T.spring * (f.x - px - want) + T.straight * (f.x - b.x) + damp * (f.vx - bvx)) * dt;
+    f.x += f.vx * dt;
+    f.vy -= C.gravity * dt; f.y += f.vy * dt;
+    if (f.y <= rest) { f.y = rest; f.vy = bvy + clamp((bvy - f.vy - 0.5) * 0.3, 0, 0.7); }   // measured from the head, so a bounce never grows on its way up
+    const d = f.x - px;
+    if (i === 0) { if (Math.abs(d) > lim * 0.7) { f.x = px + Math.sign(d) * lim * 0.7; f.vx = bvx; } }   // the first orange lives there
+    else {
+      danger = Math.max(danger, Math.abs(d) / lim);
+      f.over = Math.abs(d) > lim ? f.over + dt : 0;
+      if (f.over > 0.07 && !fall) fall = i;
+    }
+    f.rot = -clamp(d / h, -0.6, 0.6) * 0.9 + G.tilt * 0.3;
+    px = f.x; py = f.y; pup = f.up; pw = f.w;
+  });
+  G.danger = danger;
+  if (fall) tumble(fall);
+}
+
+function looseFloor(f) {
+  const w = waterAt(f.x), h = S.height(f.x), d = deckAt(f.x);
+  if (d !== null && f.y > d - 0.05) return { y: d, on: 'boat' };
+  return w && h < w.y ? { y: w.y - 0.07, on: 'water' } : { y: h, on: 'land' };
+}
+function fruitStep(f, dt) {
+  f.age += dt;
+  const r = f.w * 0.46, play = G.phase === 'play';
+  if (f.mode === 'hang') {
+    f.grow = Math.min(1, f.grow + dt * 1.4); f.size = spring(f.grow); f.rot = 0.05 * Math.sin(G.time * 1.3 + f.x * 3);
+    const t = topOf(); if (play && f.grow >= 1 && Math.abs(f.x - t.x) < 0.17 && t.y > f.y - f.down) { leaveTree(f); land(f, f.x - t.x); }   // tall enough to pick it
+  } else if (f.mode === 'wiggle') {
+    f.rot = 0.4 * Math.sin(f.age * 34) * (f.age / S.rain.wiggle);
+    if (f.age > S.rain.wiggle) { f.mode = 'fall'; f.age = 0; f.vy = 0; leaveTree(f); }
+  } else if (f.mode === 'fall') {
+    const t = topOf(), dx = t.x - f.x, above = f.y - f.down - t.y, bx = f.x - G.x;
+    f.vy -= S.rain.gravity * dt; f.y += f.vy * dt; f.rot += 0.5 * dt;
+    if (above > -0.05 && Math.abs(dx) < 0.6 && play) f.x += clamp(dx * 2.2, -0.55, 0.55) * dt;      // fruit likes the capybara
+    if (above <= 0 && above > -0.16 && Math.abs(dx) < 0.5 * (f.w + (G.tower.at(-1)?.w ?? 0.3)) && play) return land(f, f.x - t.x);
+    if (bx > C.front && bx < C.back && f.y - r < G.y + (bx < 0.17 ? 0.68 : 0.66 - bx * 0.75)) { f.mode = 'loose'; f.age = 0; f.vy = 1.5; f.vx = bx < -0.1 ? -0.75 : 0.75; G.squashV -= 0.6; sound.boink(); }
+    else if (f.y - r < looseFloor(f).y) { f.mode = 'loose'; f.age = 0.5; f.vx = rnd(-0.6, 0.6); }
+  } else if (f.mode === 'loose') {
+    const o = looseFloor(f);
+    f.vy -= 7.5 * dt; f.y += f.vy * dt; f.x += f.vx * dt;
+    if (f.y < o.y + r) {
+      f.y = o.y + r;
+      if (o.on === 'water') { if (f.vy < -0.8) { splash(f.x, S.river.y, 0.02, 4); sound.splash(); } f.vy = 0; f.vx *= 1 - 2.5 * dt; f.y += 0.01 * Math.sin(G.time * 3 + f.x); }
+      else {
+        if (f.vy < -0.7) { if (f.vy < -1) sound.boink(); f.vy *= -0.42; } else f.vy = 0;
+        f.vx *= 1 - 2.2 * dt;
+        if (o.on === 'land') f.vx -= (S.height(f.x + 0.06) - S.height(f.x - 0.06)) / 0.12 * 3 * dt; else f.x += G.boat.v * dt;
+      }
+    }
+    f.rot -= f.vx / r * dt;
+    if (play && f.age > 1 && G.tossWait <= 0 && Math.abs(f.x - G.x) < C.reach && f.y < G.y + 1) {   // the nose knows
+      Object.assign(f, { mode: 'toss', age: 0, x0: f.x, y0: f.y, r0: f.rot }); G.tossWait = 0.42; G.nod = 0.35; sound.toss();
+    } else if (f.old || (f.age > 14 && Math.abs(f.x - G.x) > 4)) { f.size -= dt * 2; if (f.size <= 0) forget(f); }
+  } else if (f.mode === 'toss') {
+    const t = topOf(), u = Math.min(1, f.age / 0.62);
+    f.x = mix(f.x0, t.x, ease(u)); f.y = mix(f.y0, t.y + f.down, u) + 4 * u * (1 - u) * 0.42; f.rot = f.r0 * (1 - u) + 6.283 * u;
+    if (u >= 1) { f.rot = 0; land(f, rnd(-0.03, 0.03)); }
+  } else if (f.mode === 'dive') {
+    const u = Math.min(1, f.age / 0.8);
+    f.x = mix(f.x0, f.x1, u); f.z = mix(0, f.z1, u); f.y = mix(f.y0, S.bath.y, u) + 4 * u * (1 - u) * 0.8; f.rot = f.spin * u;
+    if (u >= 1) { f.mode = 'float'; f.rot %= 6.283; splash(f.x, S.bath.y, f.z, 5); sound.splash(); sound.catch(f.n); }
+  } else if (f.mode === 'float') { f.y = S.bath.y + 0.02 + 0.022 * Math.sin(G.time * 2 + f.x * 5); f.rot += (0.2 * Math.sin(G.time + f.x * 9) - f.rot) * dt * 2; }
+}
+
+function leaveTree(f) { for (const t of S.trees) { const i = t.hang.indexOf(f); if (i >= 0) { t.hang[i] = null; t.grow[i] = S.rain.regrow; } } }
+function treeStep(t, dt) {
+  if (t.asleep) return;
+  t.wait -= dt;
+  t.hang.forEach((f, i) => { if (!f && (t.grow[i] -= dt) <= 0) t.hang[i] = hang(t, t.spots[i]); });
+  const x = headTop().x, soon = x + (G.vx + (G.aboard ? G.boat.v : 0)) * 1.1;
+  if (t.wait > 0 || G.phase !== 'play') return;
+  const ripe = t.hang.filter(f => f?.mode === 'hang' && f.grow >= 1 && Math.abs(f.x - x) < S.rain.near).sort((a, b) => Math.abs(a.x - soon) - Math.abs(b.x - soon))[0];
+  if (ripe) { ripe.mode = 'wiggle'; ripe.age = 0; t.wait = S.rain.pause; }
+}
+
+// The boat sails when you sit on it, and comes back to fetch you.
+function boatStep(dt) {
+  const b = G.boat, B = S.boat, ashore = !G.aboard && !G.wet && G.grounded > 0;
+  if (ashore) { b.to = G.x > (B.docks[0] + B.docks[1]) / 2 ? 0 : 1; b.wait = 0; b.sails = false; }
+  else if (G.aboard && !b.sails && (b.wait += dt) > B.wait) { b.sails = true; b.to = b.at === null ? 1 : 1 - b.at; }
+  const d = B.docks[b.to] - b.x, go = Math.abs(d) > 0.004 && (ashore || (G.aboard && b.sails));
+  const want = go ? Math.sign(d) * Math.min(B.speed * (ashore ? 2 : 1), Math.sqrt(0.7 * Math.abs(d)) + 0.01) : 0;
+  b.v += clamp(want - b.v, -0.5 * dt, 0.5 * dt); b.x += b.v * dt;
+  if (Math.abs(d) < 0.01) { b.x = B.docks[b.to]; b.v = 0; b.at = b.to; } else b.at = null;
+  const sway = Math.abs(b.v) / B.speed, roll = B.rock * Math.sin(G.time * 1.6) * (0.25 + 0.75 * sway) - (G.aboard ? clamp((G.x - b.x) * 0.035, -0.04, 0.04) : 0);
+  b.roll += (roll - b.roll) * Math.min(1, dt * 4); b.bob = 0.012 * Math.sin(G.time * 2.1) * (0.3 + 0.7 * sway);
+}
+
+function tick(dt) {
+  G.time += dt;
+  if (G.phase === 'drawing') return camStep(dt);
+  G.t += dt; if (G.phase !== 'opening' || G.t > 0.35) G.look = Math.min(1, G.look + dt / 2.5);   // first the drawing fades, then the camera swings
+  boil.value.set(Math.floor(G.time * 7), 0.0032 * clamp((G.look - 0.3) * 2, 0, 1));
+
+  // the orange has been falling ever since they drew it
+  const o = G.first;
+  if (o.mode === 'frozen') {
+    const u = G.t - (G.phase === 'again' ? 0.35 : 1.5);
+    if (G.phase !== 'again') o.y = orangeHome[1] + (u < 0 ? 0 : 0.2 * ease(u / 0.35));
+    if (u > 0.45) o.mode = 'plop';
+  } else if (o.mode === 'plop') {
+    o.vy -= 6 * dt; o.y += o.vy * dt;
+    if (o.y - o.down <= headTop().y) { land(o); G.squashV -= 1.2; G.shock = 0.75; }
+  }
+  if ((G.phase === 'opening' || G.phase === 'again') && o.mode === 'tower' && G.look >= 0.92) {
+    G.phase = 'play'; $('ruler').style.opacity = $('hint').style.opacity = 1; document.body.classList.add('playing');
+    $('hint').innerHTML = (document.body.classList.contains('fingers') ? '' : '← → walk &emsp; ↑ hop &emsp; ') + 'stand still: it sits down and the tower calms down';
+  }
+
+  // walking
+  const play = G.phase === 'play', bath = G.phase === 'bath', dir = play ? keys.right - keys.left : 0;
+  if (play) G.played += dt;
+  let want = dir * (G.wet ? C.swim : C.walk);
+  if (bath) { const d = S.bath.sit - G.x; want = Math.abs(d) < 0.03 ? 0 : clamp(d * 1.2, -0.7, 0.7); }
+  const brake = room => Math.sqrt(1.6 * C.slowDown * Math.max(0, room));       // it slows down by itself before a wall
+  if (!G.open) want = Math.max(want, -brake(G.x + C.front - S.gate.door - 0.11));
+  want = Math.min(want, brake(S.ends.right - G.x));
+  const push = (want ? C.speedUp : C.slowDown) * dt; G.vx += clamp(want - G.vx, -push, push);
+  G.x += (G.vx + (G.aboard ? G.boat.v : 0)) * dt; G.moved += Math.abs(G.vx) * dt;
+  G.still = Math.abs(G.vx) < 0.06 ? G.still + dt : 0;
+  const sit = G.still > C.loafAfter || bath;
+  G.loaf += ((sit ? 1 : 0) - G.loaf) * Math.min(1, dt * 7);
+  G.lift += ((sit || G.wet ? 0 : 0.055) - G.lift) * Math.min(1, dt * 9);
+
+  // up and down
+  G.hopWish -= dt; G.grounded -= dt;
+  const f = floorAt(G.x, G.y), falling = G.vy <= 0;
+  G.vy -= C.gravity * dt; G.y += G.vy * dt;
+  if (falling && (G.y <= f.y || (G.grounded > 0.09 && G.y - f.y < 0.05))) {
+    if (G.vy < -1.2) { sound.land(); G.squashV -= 1.3; if (f.on === 'water') { splash(G.x - 0.4, S.river.y, 0.03); splash(G.x + 0.4, S.river.y, 0.03); } for (const t of G.tower) t.vx += rnd(-0.1, 0.1); }
+    if (f.on === 'water' && !G.wet) { splash(G.x - 0.5, S.river.y, 0.03, 5); sound.splash(); }
+    G.y = f.y - G.y > 0.02 ? G.y + Math.min(f.y - G.y, 1.6 * dt) : f.y;      // climbs out, never snaps up
+    G.vy = 0; G.grounded = 0.1; G.wet = f.on === 'water'; G.aboard = f.on === 'boat';
+  }
+  if (G.hopWish > 0 && G.grounded > 0 && (play || G.endT > 0)) {
+    G.vy = G.wet ? C.splashHop : C.hop; G.hopWish = G.grounded = G.still = 0; G.squashV += 1.4; sound.hop(); if (G.wet) splash(G.x, S.river.y, 0.03);
+  }
+  G.tilt += ((G.grounded > 0 ? f.slope : G.tilt * 0.9) - G.tilt) * Math.min(1, dt * 6);
+  G.squashV += (-260 * G.squash - 15 * G.squashV) * dt; G.squash = clamp(G.squash + G.squashV * dt, -0.22, 0.22);
+  const step = Math.floor(G.walk / Math.PI); G.walk += G.vx * 9 * dt; if (Math.floor(G.walk / Math.PI) !== step && G.grounded > 0 && !G.wet) sound.step();
+
+  boatStep(dt); towerStep(dt);
+  for (const t of S.trees) treeStep(t, dt);
+  G.tossWait -= dt;
+  const loose = G.fruits.filter(q => q.mode === 'loose');                      // loose fruit makes room, and the oldest goes back to its tree
+  if (loose.length > 9) loose.reduce((a, q) => q.age > a.age ? q : a).old = true;
+  loose.forEach((a, i) => { for (const b of loose.slice(i + 1)) { const d = a.x - b.x, room = (a.w + b.w) * 0.46; if (Math.abs(d) < room && Math.abs(a.y - b.y) < 0.15) { const p = (Math.sign(d) || 1) * (room - Math.abs(d)) * 3 * dt; a.x += p; b.x -= p; } } });
+  for (const q of [...G.fruits]) if (q.mode !== 'tower') fruitStep(q, dt);
+
+  // ding
+  const top = topOf();
+  if (play && !G.open && Math.abs(top.x - S.gate.bell) < S.gate.bellReach && top.y >= S.tall) { G.open = true; G.ring = 1; G.joy = 2; sound.bell(); plop(S.gate.bell, S.tall + 0.1, 'yellow'); }
+  if (G.open) G.openT += dt;
+  G.ring = Math.max(0, G.ring - dt * 0.45);
+
+  // into the bath
+  if (play && G.open && G.x < S.bath.from - 0.75) { G.phase = 'bath'; G.t = 0; $('hint').style.opacity = $('ruler').style.opacity = 0; }
+  if (bath && Math.abs(G.x - S.bath.sit) < 0.06) {
+    const swimming = G.fruits.filter(v => v.mode === 'float' || v.mode === 'dive'), n = swimming.length;
+    if (G.tower.length > 1) {
+      if ((G.dive -= dt) <= 0) {
+        const q = G.tower.pop(), [x1, z1] = S.bath.floats[n % S.bath.floats.length]; G.dive = 0.26; sound.toss();
+        Object.assign(q, { mode: 'dive', age: 0, n, x0: q.x, y0: q.y, spin: rnd(-9, 9), x1: x1 + rnd(-0.05, 0.05), z1 });
+      }
+    } else if (!G.endT && !swimming.some(v => v.mode === 'dive')) {
+      G.endT = 0.001; G.score = n + 1; G.joy = 3; party(90); sound.party();
+      $('end').querySelector('b').textContent = n ? `${n + 1} fruits in the bath. Ahhh.` : 'One orange in the bath. Ahhh.'; $('end').style.opacity = 1; document.body.classList.add('finished');
+    }
+  }
+  if (G.endT) G.endT += dt;
+  if (play && G.moved > 3.5) $('hint').style.opacity = 0;
+
+  G.shock -= dt; G.joy -= dt; G.nod -= dt; if ((G.peek -= dt) < -0.35) G.peek = rnd(5, 9);
+  for (const b of [...bits]) {
+    b.age += dt; b.vy -= b.g * dt; b.mesh.position.x += (b.vx + (b.spin ? 0.25 * Math.sin(b.age * 2 + b.spin) : 0)) * dt; b.mesh.position.y += b.vy * dt;
+    if (b.grow) b.mesh.scale.setScalar(0.7 + b.age / b.life * 0.8);
+    if (b.spin) { b.mesh.rotation.set(b.age * b.spin, b.age * 1.7, 0); if (b.mesh.position.y < 0) b.age = 99; }
+    if (b.age > b.life) { scene.remove(b.mesh); bits.splice(bits.indexOf(b), 1); }
+  }
+  camStep(dt);
+}
+
+// ================================================================== the camera
+
+const cam = { x: -0.45, v: 3.5, low: 0.17 };
+function camStep(dt) {
+  const aspect = innerWidth / innerHeight, atGate = ease(1 - Math.abs(G.x - S.gate.x - 0.3) / 2.6), k = Math.min(1, dt * 2.2);
+  cam.low = aspect < 0.9 ? 0.34 : 0.17;                                   // how much paper below the ground
+  let v = Math.max(3.5, (topOf().y + 0.75) / (1 - cam.low), 4.5 * atGate), x = G.x - 0.45;
+  if (G.phase === 'bath') { v = 3.9; x = S.bath.sit - 0.75; }
+  v = Math.max(v, 2.9 / aspect);
+  cam.x += (x - cam.x) * (G.phase === 'play' ? Math.min(1, dt * 3.2) : k); cam.v += (v - cam.v) * k;
+}
+function aim() {
+  const P = S.paper, pw = P.w / P.pxPerMetre, ph = P.h / P.pxPerMetre, aspect = innerWidth / innerHeight;
+  const v0 = Math.max(ph, pw / aspect), px = innerHeight / v0;           // the whole paper fits the screen
+  $('paper').style.width = pw * px + 'px'; $('paper').style.height = ph * px + 'px';
+  const u = ease(G.look), swoop = Math.sin(Math.PI * u);
+  const dist = 60 * (10 / 60) ** u, v = mix(v0, cam.v, u), a = -0.26 * u - 0.36 * swoop, p = 0.19 * u + 0.12 * swoop;
+  const tx = mix((P.w / 2 - P.zeroX) / P.pxPerMetre, cam.x, u), ty = mix((P.zeroY - P.h / 2) / P.pxPerMetre, cam.v * (0.5 - cam.low), u);
+  camera.position.set(tx + dist * Math.sin(a) * Math.cos(p), ty + dist * Math.sin(p), dist * Math.cos(a) * Math.cos(p));
+  camera.fov = 2 * Math.atan(v / 2 / dist) * 180 / Math.PI; camera.aspect = aspect; camera.near = dist * 0.3; camera.far = dist + 40;
+  camera.updateProjectionMatrix(); camera.lookAt(tx, ty, 0);
+  sun.target.position.set(cam.x, 0.5, -1); sun.position.set(cam.x + 3.2, 8, 6);
+}
+
+// ================================================================== put it all in its place
+
+const up = delay => spring(clamp((G.look * 2.5 - delay) / 0.9, 0, 1));
+function draw() {
+  const awake = 1 - G.loaf;
+  rig.root.position.set(G.x, G.y, 0); rig.root.rotation.z = G.tilt;
+  rig.body.position.y = G.lift; rig.body.scale.set(1 - G.squash * 0.7, 1 + G.squash, 1); rig.body.rotation.z = Math.sin(G.walk) * 0.012 * awake;
+  rig.belly.visible = G.lift > 0.012;
+  rig.head.position.y = 0.1 + Math.abs(Math.sin(G.walk)) * 0.009 * awake; rig.head.rotation.z = G.nod > 0 ? 0.1 * Math.sin(G.nod / 0.35 * Math.PI) : 0;
+  for (const p of rig.paws) { const a = G.walk + p.userData.phase; p.position.x = Math.cos(a) * 0.055 * awake; p.position.y = G.wet ? 0 : Math.max(0, Math.sin(a)) * 0.05 * awake; }
+  const scared = G.shock > 0 || (G.danger > 0.72 && G.phase === 'play'), peek = G.peek < 0 && G.phase === 'play';
+  rig.open.visible = scared || peek; rig.shut.visible = !rig.open.visible; rig.gasp.visible = scared; rig.smile.visible = !scared;
+  const twitch = (p, rate) => Math.sin(G.time * rate + p) > 0.97 ? 0.2 * Math.sin(G.time * 30) : 0;
+  rig.ears.forEach((e, i) => e.rotation.z = G.phase === 'drawing' ? 0 : (i ? -1 : 1) * ((G.joy > 0 ? 0.2 * Math.sin(G.time * 22) : 0) - (scared ? 0.25 : 0)) + (G.look >= 1 ? twitch(i * 2.2, 0.9) : 0));
+
+  for (const f of G.fruits) {
+    f.mesh.position.set(f.x, f.y, f.z); f.mesh.rotation.z = f.rot;
+    f.mesh.scale.setScalar(Math.max(0.0001, f.size * (f.mode === 'hang' && G.look < 1 ? up(1.3) : 1)));
+  }
+  for (const p of pops) { const s = up(p.delay); p.g.visible = s > 0.001; p.g.scale.set(p.s, Math.max(0.0001, s) * p.s, p.s); }
+  onward.forEach((m, i) => { const u = clamp((G.look * 2.5 - 0.25) / (i ? 0.6 : 2.2), 0, 1); m.geometry.setDrawRange(0, Math.floor(m.geometry.index.count / 3 * (i ? u : u * u)) * 3); m.visible = u > 0; });
+  boatMesh.position.set(G.boat.x, S.boat.deck + G.boat.bob, 0); boatMesh.rotation.z = G.boat.roll;
+  door.position.y = -1.1 * ease(G.openT / 1.1); door.visible = G.openT < 1.15;
+  swing.rotation.z = Math.sin(G.time * 11) * 0.5 * G.ring; swing.position.y = 0;
+  for (const m of waves) m.position.x = m.userData.x + 0.07 * Math.sin(G.time * 0.8 + m.userData.p);
+  for (const m of steam) { const u = (G.time * 0.16 + m.userData.p) % 1; m.position.set(m.userData.x + 0.1 * Math.sin(G.time + m.userData.p * 9), u * 1.5, m.userData.z); m.scale.setScalar(m.userData.s * (0.6 + u * 0.7)); m.material.opacity = Math.sin(u * Math.PI); }
+  friends.forEach((f, i) => {
+    const hop = G.endT ? Math.abs(Math.sin(G.endT * 4 + i)) * 0.16 * Math.exp(-G.endT * 0.28) : 0;
+    f.g.position.y = -0.2 * f.size - 0.07 + 0.012 * Math.sin(G.time * 2 + i * 2) + hop; f.rig.root.rotation.z = 0.02 * Math.sin(G.time * 1.3 + i);
+    f.rig.ears.forEach((e, k) => e.rotation.z = twitch(i * 3 + k, 0.8));
+  });
+  clouds.forEach((c, i) => c.position.x = S.far.clouds[i][0] + 0.25 * Math.sin(G.time * 0.12 + i));
+  aim(); renderer.render(scene, camera);
+}
+
+// the little picture in the corner: how tall are we now?
+function showTower() {
+  const path = p => p.map((q, i) => `${i ? 'L' : 'M'}${q[0].toFixed(3)} ${(-q[1]).toFixed(3)}`).join('');
+  let y = C.headTop[1], s = [...['head', 'back', 'earL', 'earR', 'eyeL', 'eyeR'].map(k => path(line(k))), 'M-.7 0L.72 0'].map(d => `<path d="${d}" fill="none" stroke="${S.inks.ink}" stroke-width=".05" stroke-linecap="round"/>`).join('');
+  for (const f of G.tower) {
+    s += `<ellipse cx="${C.headTop[0]}" cy="${-(y + (f.up + f.down) / 2)}" rx="${f.w / 2 - 0.02}" ry="${Math.max(0.04, (f.up + f.down) / 2 - 0.02)}" fill="#fff" stroke="${S.inks[S.fruits[f.kind].lines[0][0]]}" stroke-width=".045"/>`;
+    y += f.up + f.down;
+  }
+  const ink = S.inks[y >= S.tall ? 'green' : 'red'];
+  s += `<path d="M-.75 ${-S.tall}L.75 ${-S.tall}" stroke="${ink}" stroke-width=".05" stroke-dasharray=".1 .08" stroke-linecap="round"/><text x=".76" y="${-S.tall - 0.08}" font-size=".26" text-anchor="end" font-weight="bold" fill="${ink}">bath${y >= S.tall ? '!' : ''}</text>`;
+  $('ruler').innerHTML = s;
+}
+
+// ================================================================== keys, fingers, clock
+
+const names = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', ArrowUp: 'hop', KeyW: 'hop', Space: 'hop' };
+function begin() {
+  wake(); if (G.phase !== 'drawing') return false;
+  G.phase = 'opening'; G.t = 0; $('paper').style.opacity = $('hint').style.opacity = 0; return true;
+}
+function press(k) { if (k === 'hop' && !keys.hop) G.hopWish = 0.14; keys[k] = true; }
+function again() { if (G.phase === 'drawing' || G.phase === 'opening') return; reset('again'); G.look = 1; cam.x = -0.45; cam.v = 3.5; }
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || ['Control', 'Shift', 'Alt', 'Meta', 'Tab', 'Escape'].includes(e.key) || /^F\d/.test(e.key)) return;
+  const k = names[e.code]; if (k) e.preventDefault();
+  if (begin()) { if (k) keys[k] = true; } else if (e.code === 'KeyR') { if (!e.repeat) again(); } else if (k) press(k);
+});
+addEventListener('keyup', e => { const k = names[e.code]; if (k) keys[k] = false; });
+addEventListener('blur', () => { keys.left = keys.right = keys.hop = false; });
+addEventListener('pointerdown', e => { if (e.pointerType === 'touch') document.body.classList.add('fingers'); begin(); });
+if (matchMedia('(pointer: coarse)').matches) document.body.classList.add('fingers');
+for (const b of document.querySelectorAll('#touch button')) {
+  const k = b.dataset.key, off = () => { keys[k] = false; b.classList.remove('down'); };
+  b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture(e.pointerId); b.classList.add('down'); if (G.phase !== 'drawing') press(k); });
+  for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(n, off);
+}
+$('again').addEventListener('click', again);
+addEventListener('contextmenu', e => e.preventDefault());
+const resize = () => renderer.setSize(innerWidth, innerHeight);
+addEventListener('resize', resize); resize();
+
+$('paper').src = encodeURI(S.paper.file); $('hint').textContent = 'press any key, or tap';
+reset('drawing');
+const STEP = 1 / 120; let last = 0, owed = 0;
+renderer.setAnimationLoop(now => {
+  if (manual) return;
+  owed += Math.min(0.1, (now - last) / 1000); last = now;
+  while (owed >= STEP) { tick(STEP); owed -= STEP; }
+  draw();
+});
+// for testing: step(2) stops the normal clock, plays two seconds and draws the picture
+window.game = { state: G, step(seconds) { manual = true; for (let i = Math.round(seconds / STEP); i > 0; i--) tick(STEP); draw(); } };
+</script>
+<script>addEventListener('load', () => { if (!window.game) document.getElementById('hint').textContent = 'The game needs the internet to start. Connect, then open it again.'; });</script>
+</body>
+</html>

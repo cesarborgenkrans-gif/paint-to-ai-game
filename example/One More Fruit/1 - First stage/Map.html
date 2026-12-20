@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One More Fruit: the map</title>
+<style>
+  body { margin: 0; background: #fff; color: #0d0d0d; font-family: "Comic Neue", "Comic Sans MS", "Chalkboard SE", "Marker Felt", casual, cursive; }
+  main { max-width: 1600px; margin: 0 auto; padding: clamp(12px, 2vw, 28px); }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px; }
+  h1 { font-size: clamp(30px, 4.2vw, 56px); margin: 0; line-height: 1.1; }
+  header p { margin: 0; flex: 1 1 300px; font-size: clamp(15px, 1.5vw, 20px); line-height: 1.35; }
+  a { color: inherit; font-weight: bold; font-size: 20px; text-decoration: none; border: 4px solid #0d0d0d; border-radius: 20px 24px 18px 25px; padding: 6px 20px; white-space: nowrap; }
+  a:hover, a:focus-visible { background: #ffe1c4; outline: none; }
+  svg { display: block; width: 100%; height: auto; }
+  svg text { font-family: inherit; fill: #0d0d0d; }
+  footer { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px 26px; margin-top: 10px; font-size: clamp(14px, 1.2vw, 17px); line-height: 1.35; }
+  footer b { display: block; font-size: 1.15em; }
+  @media print { a { display: none; } main { max-width: none; } svg { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<main>
+  <header><h1></h1><p>A sleepy capybara wants a warm bath. The sign says you must be this tall. So it walks there with a wobbly tower of fruit between its ears.</p><a href="Play.html">Play</a></header>
+  <div id="rows"></div>
+  <footer></footer>
+</main>
+<script src="stage.js"></script>
+<script>
+const S = STAGE, C = S.capybara, px = S.paper.pxPerMetre, LINE = 0.045;
+const n2 = v => (+v).toFixed(3), path = (p, closed) => p.map((q, i) => `${i ? 'L' : 'M'}${n2(q[0])} ${n2(-q[1])}`).join('') + (closed ? 'Z' : '');
+const stroke = (d, ink, w = LINE, extra = '') => `<path d="${d}" fill="none" stroke="${S.inks[ink] || ink}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" ${extra}/>`;
+const at = (x, y, inside, more = '') => `<g transform="translate(${n2(x)} ${n2(-y)}) ${more}">${inside}</g>`;
+
+// anything from stage.js: cut-outs are white paper, the rest is pen
+function build(lines, toMetres = q => q, w = LINE) {
+  return lines.map(([ink, how, pts]) => {
+    const closed = how !== 'open', d = path(S.curve(pts.map(toMetres), closed), closed);
+    return (how === 'cut' || how === 'hidden' ? `<path d="${d}" fill="#fff"/>` : '') + (how === 'hidden' ? '' : stroke(d, ink, w));
+  }).join('');
+}
+const fruit = (kind, x, y, w = 0.034) => at(x, y, build(S.fruits[kind].lines, ([a, b]) => [a / px, -b / px], w));
+
+// the capybara: the same traced lines as in the game
+const D = Object.fromEntries(Object.entries(S.drawing).map(([k, v]) => [k, v.map(S.metres)]));
+const own = k => S.curve(D[k], k === 'nose', 3);
+function capybara(x, y, tower = [], { size = 1, tilt = 0, float = 0 } = {}) {
+  let s = `<path d="${path([...own('head'), ...own('back')], true)}" fill="#fff"/>`;
+  for (const k of ['earL', 'earR', 'pawL', 'pawR']) s += `<path d="${path(own(k))}" fill="#fff"/>`;
+  for (const k of ['head', 'back', 'earL', 'earR', 'eyeL', 'eyeR', 'nose', 'nostrilL', 'nostrilR', 'mouth', 'smileL', 'smileR', 'pawL', 'pawR']) s += stroke(path(own(k), k === 'nose'), 'ink', 0.036);
+  let top = C.headTop[1] + float;
+  tower.forEach((k, i) => { const f = S.fruits[k]; top += f.down; s += fruit(k, C.headTop[0] + (i ? 0.028 * Math.sin(i * 1.15) * Math.sqrt(i) : 0), top); top += f.up; });
+  return at(x, y, s, `scale(${size}) rotate(${-tilt})`);
+}
+
+function water(w) {
+  const p = []; for (let x = w.from; x >= w.to; x -= 0.08) p.push([x, Math.min(S.height(x), w.y)]);
+  const top = []; for (let x = w.from - 0.05; x >= w.to + 0.05; x -= 0.12) top.push([x, w.y + 0.02 * Math.sin(x * 9)]);
+  return `<path d="${path([...p, [w.to, w.y]], true)}" fill="#bfe3f8" fill-opacity=".6"/>` + stroke(path(S.curve(top)), 'blue');
+}
+
+// the whole stage once, in metres; every row of the map is a window on it
+const mid = (S.river.from + S.river.to) / 2, sitting = { x: S.bath.sit, y: S.bath.floor };
+function stage() {
+  let s = '';
+  for (const [, p] of S.far.hills) s += stroke(path(S.curve(p, false, 8)), 'pale', 0.04);
+  for (const [x, y, z] of S.far.clouds) s += at(x, y - 1.05, build(S.shapes.cloud), `scale(${z})`);
+  const things = [...S.things.map(([k, x, z, size]) => [z, at(x, 0, build(S.shapes[k]), `scale(${size})`)]),
+    ...S.trees.map(t => [t.z, at(t.x, t.x < S.river.from && t.x > S.river.to ? -0.3 : S.height(t.x), build(S.shapes[t.shape]))]),
+    ...S.friends.map(f => [f.z, capybara(f.x, -0.2 * f.size - 0.07, [f.fruit], { size: f.size })]),
+    ...S.boards.map(([x, y, w, h, z]) => [z, at(x, y, `<rect x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" rx=".06" fill="#fff" stroke="#0d0d0d" stroke-width="${LINE}"/><text text-anchor="middle" y="-.04" font-size=".19" font-weight="bold">BATH RULES</text><text text-anchor="middle" y=".14" font-size=".125">you must be this tall</text>`)])];
+  s += things.sort((a, b) => a[0] - b[0]).map(t => t[1]).join('');
+  for (const x of [S.post, S.gate.x]) s += stroke(`M${x - 0.62} ${-S.tall}h1.24`, 'red', 0.035, 'stroke-dasharray=".08 .08"');
+  s += at(S.gate.bell, S.tall, build(S.shapes.bell)) + `<rect x="${S.gate.door - 0.06}" y="${-S.gate.doorHeight}" width=".12" height="${S.gate.doorHeight}" fill="#fff" stroke="#0d0d0d" stroke-width="${LINE}"/>` + [0.15, 0.4, 0.65].map(y => stroke(`M${S.gate.door - 0.03} ${-y}l.06 -.12`, 'red', 0.05)).join('');
+  // fruit, and where it falls
+  for (const t of S.trees) if (!t.asleep) t.spots.forEach(([dx, y], i) => { const x = t.x + dx, Y = y + Math.max(0, S.height(t.x)); s += stroke(`M${n2(x)} ${n2(-Y + 0.22)}v.42`, S.inks[S.fruits[t.fruit[i % t.fruit.length]].lines[0][0]], 0.03, 'stroke-dasharray=".01 .09"') + fruit(t.fruit[i % t.fruit.length], x, Y); });
+  // the way there
+  const way = []; for (let x = -0.95; x > S.bath.from - 0.35; x -= 0.1) way.push([x, (x < S.river.from && x > S.river.to ? S.boat.deck : Math.max(S.height(x), S.bath.y)) + 0.13]);
+  s += stroke(path(way), 'orange', 0.05, 'stroke-dasharray=".16 .13"');
+  for (const x of [-3.1, -6.0, -9.0, -13.2, -20.6, -23.0, -26.5]) { const y = -((x < S.river.from && x > S.river.to ? 0 : S.height(x)) + 0.13); s += stroke(`M${x + 0.1} ${n2(y - 0.09)}L${x - 0.03} ${n2(y)}L${x + 0.1} ${n2(y + 0.09)}`, 'orange', 0.05); }
+  // the capybara along the way
+  s += capybara(0, 0, ['orange'], { float: 0.042 });
+  s += capybara(-5.05, 0, ['orange', 'apple', 'lemon']);
+  s += capybara(-9.85, S.height(-9.85) - 0.03, ['orange', 'apple', 'lemon', 'peach', 'cherries'], { tilt: 2 });
+  s += at(mid, S.boat.deck, build(S.shapes.boat)) + capybara(mid, S.boat.deck, ['orange', 'apple', 'lemon', 'peach', 'grapes', 'kiwi', 'banana']);
+  s += capybara(S.gate.bell - C.headTop[0], 0, ['orange', 'apple', 'lemon', 'peach', 'grapes', 'kiwi', 'banana', 'strawberry', 'pear'], {});
+  s += capybara(sitting.x, sitting.y, ['orange']);
+  ['apple', 'lemon', 'grapes', 'kiwi', 'strawberry', 'pear', 'peach'].forEach((k, i) => { s += fruit(k, [-31.62, -30.5, -30.2, -29.9, -29.6, -28.0, -27.3][i], S.bath.y + 0.05 + (i % 3) * 0.015); });
+  s += water(S.river) + water(S.bath);
+  for (let i = 0; i < 6; i++) s += at(S.bath.to + 0.6 + i * 0.75, 0.95 + (i % 3) * 0.25, stroke(path(S.curve([[0, 0], [0.07, 0.13], [-0.05, 0.27], [0.06, 0.42], [0, 0.55]])), 'pale', 0.035));
+  s += stroke(path(S.curve(S.groundLine(S.ground[0][0], S.ground.at(-1)[0]), false, 2)), 'ink', 0.055);
+  // a person, for size
+  s += at(3.4, 0, stroke('M-.2 0L0 -.62L.2 0M0 -.62V-1.16M-.3 -.8L0 -1.05L.3 -.8', 'ink') + '<circle cy="-1.38" r=".2" fill="#fff" stroke="#0d0d0d" stroke-width=".045"/>' + stroke('M-.08 -1.42v.02M.08 -1.42v.02M-.08 -1.32q.08 .07 .16 0', 'ink', 0.035)) + stroke('M2.95 0h.9', 'ink', 0.055);
+  return s;
+}
+
+const measure = document.createElement('canvas').getContext('2d');
+function wrap(words, size, width) {
+  measure.font = '100px "Comic Neue","Comic Sans MS","Chalkboard SE","Marker Felt",casual,cursive';
+  const out = ['']; for (const w of words.split(' ')) { const t = (out.at(-1) + ' ' + w).trim(); if (measure.measureText(t).width / 100 * size > width && out.at(-1)) out.push(w); else out[out.length - 1] = t; }
+  return out;
+}
+const text = (lines, x, y, size, more = '') => lines.map((l, i) => `<text x="${n2(x)}" y="${n2(-y + i * size * 1.2)}" font-size="${size}" text-anchor="middle" ${more}>${l}</text>`).join('');
+
+function caption(p, i, T) {
+  const c = (Math.min(p.from, 2.2) + p.to) / 2, w = p.from - p.to - 0.5, name = T.size * 1.25, y = -1.2 - T.size * 0.6;
+  measure.font = 'bold 100px "Comic Neue","Comic Sans MS","Chalkboard SE","Marker Felt",casual,cursive';
+  const half = measure.measureText(p.name).width / 200 * name, r = name * 0.72;
+  return `<circle cx="${n2(c - half - 0.06)}" cy="${n2(-y - name * 0.33)}" r="${n2(r)}" fill="#fff" stroke="${S.inks.orange}" stroke-width=".05"/>` + text([i + 1], c - half - 0.06, y, name, 'font-weight="bold"')
+    + text([p.name], c + r + 0.04, y, name, 'font-weight="bold"') + text(wrap(p.line, T.size, w), c, y - name * 1.15, T.size);
+}
+function drawn(T) {                                   // the part that was in the drawing
+  const [l, t] = S.metres([0, 0]), [r, b] = S.metres([S.paper.w, S.paper.h]), words = T.phone ? ['this is what', 'you drew'] : ['this is what you drew'];
+  return `<rect x="${l}" y="${-t}" width="${r - l}" height="${t - b}" rx=".05" fill="none" stroke="${S.inks.orange}" stroke-width=".05" stroke-dasharray=".14 .1" stroke-linecap="round"/>` + text(words, 0, t + 0.13 + (words.length - 1) * T.size * 1.2, T.size, `font-weight="bold" style="fill:${S.inks.orange}"`);
+}
+
+function layout() {
+  const w = innerWidth, P = S.places, T = { phone: w < 760, size: w < 760 ? 0.31 : w < 1100 ? 0.25 : 0.23 };
+  const rows = T.phone ? P.map((p, i) => ({ list: [i], c: [0.42, -6.65][i] ?? (p.from + p.to) / 2, w: 7.6 })) : [{ list: [0, 1, 2], l: P[2].to, w: 19.4 }, { list: [3, 4, 5], l: P[3].from - 19.4, w: 19.4 }];
+  const top = 4.35, deep = 1.2 + T.size * (T.phone ? 4.7 : 3.5), whole = stage();
+  document.getElementById('rows').innerHTML = rows.map((r, k) => {
+    const left = r.l ?? r.c - r.w / 2;
+    let s = whole + r.list.map(i => caption(P[i], i, T)).join('');
+    if (r.list.includes(0)) s += drawn(T);
+    if (!k) s += text(['you, 1.6 m'], 3.4, -0.14 - T.size, Math.min(T.size, 0.26));
+    if (!T.phone && !k) s += text(['Read it the way', 'it walks: to the left.'], 4.32, 3.2, T.size) + stroke('M5.1 -2.45C4.7 -2.35 4.2 -2.35 3.7 -2.4M3.9 -2.55L3.68 -2.4L3.9 -2.22', 'ink');
+    return `<svg viewBox="${n2(left)} ${-top} ${r.w} ${n2(top + deep)}" role="img" aria-label="${r.list.map(i => P[i].name).join(', ')}">${s}</svg>`;
+  }).join('');
+}
+
+// the words under the map, with the numbers from stage.js
+const fruits = Object.values(S.fruits), usual = fruits.reduce((a, f) => a + f.up + f.down, 0) / fruits.length;
+const need = Math.ceil((S.tall - C.headTop[1]) / usual), cm = v => Math.round(v * 100) + ' cm';
+document.querySelector('h1').textContent = S.name;
+document.querySelector('footer').innerHTML = [
+  ['The capybara', `Walks, swims, and hops ${cm(C.hop ** 2 / 2 / C.gravity)}. When you stop, it sits down, and the tower calms down.`],
+  ['The fruit', 'Falls when you are near. Every fruit makes the tower wobble more. Nothing is lost: the nose tosses it back up, or it grows back.'],
+  ['The first orange', 'Never falls off. It lives there.'],
+  ['How big', `The walk is ${Math.round(S.places[0].from - S.bath.sit)} metres. The capybara is ${cm(C.headTop[1])} tall and the sign says ${S.tall} m, so you need about ${need} fruits.`],
+].map(([a, b]) => `<div><b>${a}</b>${b}</div>`).join('');
+let wait; addEventListener('resize', () => { clearTimeout(wait); wait = setTimeout(layout, 100); });
+layout();
+</script>
+</body>
+</html>
