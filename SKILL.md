@@ -66,7 +66,7 @@ If the drawing was only pasted in the chat and you can't reach the file, trace i
 
 `stage.js` is a plain script, `globalThis.STAGE = { … }`. It holds every size, position and jump height, and a name and one short line for each place. The game and the map both draw from it, so the map can never be wrong.
 
-- **The first screen is their drawing.** Trace its lines into `stage.js` as points, in the drawing's own pixels, and turn them into metres (a person is about 1.6). Keep sharp corners sharp. The game and the map both draw these same lines. Whoever drew it should recognise it in the first second.
+- **The first screen is their drawing.** Trace its lines into `stage.js` as points, in the drawing's own pixels, and turn them into metres (a person is about 1.6; otherwise the real size of whatever they drew). Follow the middle of each stroke, note how thick it is and what colour, and keep sharp corners sharp. The game and the map both draw these same lines. Whoever drew it should recognise it in the first second.
 - **Then follow the lines off the edge of the paper.** Their drawing is screen one of three or four: try the idea where nothing can go wrong, use it for real, meet one twist, reach an ending. If the goal is already in the drawing, make it a longer way to get there, or let it open into somewhere new. A first play should take a minute or two. If you can win it in fifteen seconds, it is too short.
 - **One idea.** Something new only when it makes that idea more fun.
 - Check every jump and gap against the numbers. Leave some room to spare.
@@ -85,7 +85,7 @@ import * as THREE from 'three';
 </script>
 ```
 
-A newer three.js is fine too. Just write one exact version, never `latest`, so the game still opens in five years.
+A newer three.js is fine too. Just write one exact version, never `latest`, so the game still opens in five years. Without internet it can't load, so show a friendly line that says so.
 
 On a page opened by double-click, browsers block your own module files and won't let WebGL use image files. So keep the game's code inside `Play.html`, show the drawing with a normal `<img>`, and paint any textures on a canvas.
 
@@ -95,7 +95,8 @@ On a page opened by double-click, browsers block your own module files and won't
 
 - Put what they drew at z = 0 and build the depth backwards from there.
 - Start with the camera straight in front and far away, with a narrow view (`fov = 2 * atan(paperHeight / 2 / distance)`, in degrees for three.js), so that depth hardly shows yet.
-- Keep everything past the edge of the paper hidden until the player gets there.
+- Nothing they didn't draw may show in this first picture. Let the rest appear as the player gets there.
+- Fade first, then swing the camera. Both at once looks like seeing double.
 - Size the `<img>` with the same maths, also when the window changes. Then take a screenshot of each and lay one over the other.
 
 After that, play from a little above and to the side, so it stays clear that this is 3D.
@@ -119,7 +120,7 @@ Labels must not cover each other, on a wide screen or on a phone.
 ## 7. Play it before you hand it over
 
 - Open both pages the way they will. Put the first screen next to the drawing: is it the same place? Any errors?
-- **Finish the stage yourself, from start to end, with the same keys the player has.** Put `window.game = { state, step(seconds) }` on the page, so you can play fast and in a hidden tab; `step` stops the normal clock, moves the game on and draws the picture. Play it once at normal speed too. If you can't win it, neither can they.
+- **Finish the stage yourself, from start to end, with the same keys the player has.** Put `window.game = { state, step(seconds) }` on the page, so you can play fast and in a hidden tab; `step` stops the normal clock, moves the game on and draws the picture. Play it once at normal speed too. If you can't win it, neither can they. And when you do win, check that it was for the right reason.
 - Then be silly: wrong order, fall everywhere, restart halfway, squeeze the window to the size of a phone. Press random keys for a minute and check that the stage can still be won.
 
 Fix what you find, and remove your test files. If you have no browser, say plainly what you could not try.
