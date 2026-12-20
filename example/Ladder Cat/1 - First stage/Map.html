@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ladder Cat: the map</title>
+<style>
+  :root{--hand:"Segoe Print","Bradley Hand","Chalkboard SE","Marker Felt","Comic Sans MS",cursive}
+  *{box-sizing:border-box}
+  body{margin:0;background:#fff;color:#000;font-family:var(--hand);line-height:1.4}
+  main{max-width:1500px;margin:0 auto;padding:clamp(14px,2.4vw,40px)}
+  header{display:flex;flex-wrap:wrap;gap:.2em 2em;align-items:baseline;justify-content:space-between}
+  h1{font-size:clamp(34px,5vw,68px);line-height:1.1;margin:0}
+  header p{margin:0;font-size:clamp(15px,1.4vw,20px);max-width:44em}
+  svg{display:block;width:100%;height:auto;margin:clamp(10px,2vw,26px) 0;overflow:visible}
+  ol,ul{list-style:none;margin:0;padding:0}
+  ol{display:grid;grid-template-columns:repeat(3,1fr);gap:16px 34px}
+  @media(max-width:860px){ol{grid-template-columns:1fr 1fr}} @media(max-width:560px){ol{grid-template-columns:1fr}}
+  li{display:grid;grid-template-columns:40px 1fr;gap:12px;align-items:start}
+  li b{display:block;font-size:19px} li span{font-size:15.5px}
+  .num{width:36px;height:36px;border:2.5px solid #000;border-radius:52% 48% 46% 54%/48% 54% 46% 52%;display:grid;place-items:center;font-size:17px;font-weight:700;background:#fff}
+  .who{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:18px 40px;margin-top:30px;padding-top:22px;border-top:3px solid #000;font-size:15.5px}
+  .who h2{margin:0;font-size:20px} .who p{margin:.15em 0}
+  a.play{display:inline-block;color:#000;font-size:22px;text-decoration:none;border:3px solid #000;border-radius:255px 18px 225px 18px/18px 225px 18px 255px;padding:.3em 1.2em;margin-top:.3em}
+  a.play:hover,a.play:focus-visible{background:#000;color:#fff}
+  @media print{a.play{display:none}}
+</style>
+</head>
+<body>
+<main>
+  <header><h1 id="name"></h1><p id="sentence"></p></header>
+  <svg id="map" role="img" aria-label="The whole stage, seen from the side"></svg>
+  <ol id="places"></ol>
+  <section class="who" id="who"></section>
+</main>
+<script src="stage.js"></script>
+<script>
+const G = STAGE, $ = id => document.getElementById(id), O = G.outline, P = G.paper, svg = $('map');
+$('name').textContent = G.name; $('sentence').textContent = G.sentence;
+
+const xs = O.map(p => p[0]), ys = O.map(p => p[1]), M = { x0: Math.min(...xs) - .5, x1: Math.max(...xs, P.right) + .5, y0: P.bottom - .5, y1: Math.max(...ys) + .5 };
+const Y = y => M.y1 - y, X = x => x - M.x0, f = n => +n.toFixed(3), path = (pts, close) => 'M' + pts.map(p => f(X(p[0])) + ' ' + f(Y(p[1]))).join('L') + (close ? 'Z' : '');
+const el = (tag, at, into = svg, text) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in at) e.setAttribute(k, at[k]); if (text != null) e.textContent = text; into.appendChild(e); return e; };
+
+function draw() {
+  svg.replaceChildren(); svg.setAttribute('viewBox', `0 0 ${f(M.x1 - M.x0)} ${f(M.y1 - M.y0)}`);
+  const u = (M.x1 - M.x0) / svg.clientWidth, small = svg.clientWidth < 720;        // u = one screen pixel in metres, so words and lines keep their size
+  const line = (d, w, c = '#000', more = {}) => el('path', { d, fill: 'none', stroke: c, 'stroke-width': w * u, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', ...more });
+  const defs = el('defs', {}), hatch = el('pattern', { id: 'hatch', width: .55, height: .55, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' }, defs);
+  el('rect', { width: .55, height: .55, fill: '#f1f2f7' }, hatch); el('path', { d: 'M.2 0V.4M.42 .2V.55', stroke: '#d9dbe7', 'stroke-width': .025 }, hatch);
+
+  el('path', { d: path(O, true), fill: 'url(#hatch)' });                           // the air in the tunnel
+  for (const k of G.ink) {                                                         // the ink: everything in the tunnel below its surface
+    const id = 'ink' + Math.round(k.x0 * -10), c = el('clipPath', { id }, defs); el('path', { d: path(O, true) }, c);
+    el('rect', { x: X(k.x0), y: Y(k.y), width: k.x1 - k.x0, height: 2, fill: '#1b1c26', 'clip-path': `url(#${id})` });
+  }
+  // the frame around what was in the drawing
+  line(path([[P.left, P.top + .02], [P.right + .05, P.top - .05], [P.right, P.bottom], [P.left - .04, P.bottom + .06]], true), small ? 1.2 : 2, '#e0352b', { 'stroke-dasharray': `${6 * u} ${6 * u}` });
+  // the one line: black where it was drawn, pencil grey where it went on by itself
+  line(path(O, true), small ? 1 : 2.4, '#8b8d9b');
+  for (const [a, b] of G.drawn) line(path(O.slice(a, b + 1)), small ? 1.7 : 4);
+  // the way through
+  const R = G.route, mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; let d = 'M' + f(X(R[0][0])) + ' ' + f(Y(R[0][1]));
+  for (let i = 1; i < R.length - 1; i++) { const m = mid(R[i], R[i + 1]); d += `Q${f(X(R[i][0]))} ${f(Y(R[i][1]))} ${f(X(m[0]))} ${f(Y(m[1]))}`; } d += 'L' + f(X(R.at(-1)[0])) + ' ' + f(Y(R.at(-1)[1]));
+  const way = line(d, small ? 1.3 : 2.6, '#00a2e8', { 'stroke-dasharray': `${.1 * u} ${(small ? 3.4 : 7) * u}` });
+  const L = way.getTotalLength(); for (const t of [.3, .47, .68, .985]) { const a = way.getPointAtLength(L * t - .06), b = way.getPointAtLength(L * t), w = Math.atan2(b.y - a.y, b.x - a.x) * 57.3, s = (small ? 4 : 9) * u; el('path', { d: `M${-s} ${-s * .7}L0 0L${-s} ${s * .7}`, fill: 'none', stroke: '#00a2e8', 'stroke-width': (small ? 1.3 : 2.8) * u, 'stroke-linecap': 'round', transform: `translate(${b.x} ${b.y}) rotate(${w})` }); }
+  // the two of them, and the box
+  const figure = (who, at, flip = 1) => { const F = G.figures[who], g = el('g', { transform: `translate(${X(at[0])} ${Y(at[1])}) scale(${flip / P.ppm} ${1 / P.ppm}) translate(${-F.foot[0]} ${-F.foot[1]})` }), w = Math.max(3.4, (small ? .8 : 1.5) * u * P.ppm);
+    for (const k of ['body', 'armL', 'armR', 'legL', 'legR', 'head', 'tick', 'earL', 'earR', 'eyeL', 'eyeR', 'mouth']) if (F[k]) el('path', { d: 'M' + F[k].map(p => p.join(' ')).join('L'), fill: k === 'head' ? '#fff' : 'none', stroke: '#000', 'stroke-width': w, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g); };
+  const b = G.box; line(path([[b.x - b.w / 2 - .3, b.y + b.h - .2], [b.x - b.w / 2, b.y + b.h], [b.x - b.w / 2, b.y], [b.x + b.w / 2, b.y], [b.x + b.w / 2, b.y + b.h], [b.x - b.w / 2, b.y + b.h]]), small ? 1 : 2);
+  figure('cat', G.start.cat); figure('person', [G.start.person[0], G.start.person[1] + G.start.personDrop]);
+  const D = G.dot; line(path([D.at, [(D.at[0] + D.hop[0]) / 2, D.at[1] + 3.2], D.hop]), small ? .7 : 1.4, '#000', { 'stroke-dasharray': `${3 * u} ${4 * u}`, opacity: .45 });
+  el('circle', { cx: X(D.at[0]), cy: Y(D.at[1]), r: Math.max(.07, 2 * u) }); el('circle', { cx: X(D.hop[0]), cy: Y(D.hop[1]), r: Math.max(.16, 3 * u), fill: '#ed1c24' });
+  // words
+  const say = (x, y, t, size, more = {}) => el('text', { x: X(x), y: Y(y), 'font-size': size * u, 'font-family': 'inherit', ...more }, svg, t);
+  for (const p of G.places) { const r = (small ? 9 : 17) * u; el('circle', { cx: X(p.at[0]), cy: Y(p.at[1]), r, fill: '#fff', stroke: '#000', 'stroke-width': (small ? 1.4 : 2.6) * u }); say(p.at[0], p.at[1], p.n, small ? 11 : 18, { 'text-anchor': 'middle', dy: '.36em', 'font-weight': 700, class: 'label' }); }
+  say((P.left + P.right) / 2 - (small ? .9 : 1.6), P.bottom + (small ? .7 : .5), 'this is what you drew', small ? 9 : 19, { 'text-anchor': 'middle', fill: '#c4261d', class: 'label' });
+  if (!small) say(G.extra.at[0], G.extra.at[1], G.extra.name.toLowerCase(), 15, { 'text-anchor': 'middle', class: 'label' });
+}
+draw(); addEventListener('resize', draw); addEventListener('beforeprint', draw);
+
+$('places').innerHTML = G.places.map(p => `<li><i class="num" style="font-style:normal">${p.n}</i><div><b>${p.name}</b><span>${p.line}</span></div></li>`).join('');
+const c = G.can.cat, q = G.can.person, m = n => n.toFixed(1) + ' m', edge = id => G.ledges.find(l => l.id === id), step = edge('step').y, tall = edge('tall').y - edge('holeL').y, hole = edge('holeR').x - edge('holeL').x;
+$('who').innerHTML = `
+  <div><h2>The cat</h2><p>${m(c.height)} tall, until it isn’t: ${m(c.reach)} at full stretch. Jumps ${m(c.jump)}. Lands on its feet from anywhere. Hates wet.</p></div>
+  <div><h2>The person</h2><p>${m(q.height)} tall. Won’t jump, can’t climb a wall. Climbs a cat. Carries a cat. Doesn’t mind ink.</p></div>
+  <div><h2>How big</h2><p>The step is ${m(step)} high, the hole ${m(hole)} wide, the tall bit ${m(tall)}. The whole tunnel is ${Math.round(M.x1 - M.x0 - 1)} m wide and is one single line.</p></div>
+  <div><h2>Black is yours</h2><p>The black line was in the drawing. The grey line is where it went when it ran off the paper.</p><a class="play" href="Play.html">Play it</a></div>`;
+</script>
+</body>
+</html>
